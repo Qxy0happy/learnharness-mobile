@@ -1,0 +1,14 @@
+.task
+.wails
+bin
+frontend/dist
+frontend/node_modules
+build/ios/xcode/wails-path.env
+build/android/.gradle/
+build/android/.kotlin/
+build/android/app/build/
+build/android/app/src/main/jniLibs/
+build/android/gen/
+build/android/local.properties
+build/android/overlay.json
+build/android/build/

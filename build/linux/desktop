@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=LearnHarness
+Comment=An agent harness for learning: adaptive teaching, practice, and a persistent knowledge graph.
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/learnharness-mobile %u
+Terminal=false
+Type=Application
+Icon=learnharness-mobile
+Categories=Utility;
+StartupWMClass=learnharness-mobile
+
+ 
