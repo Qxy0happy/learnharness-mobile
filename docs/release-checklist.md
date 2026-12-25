@@ -8,7 +8,7 @@ Manual release gate for LearnHarness for Android v1. Automated host checks cover
 - Android SDK: platform 36, build-tools 36.0.0, platform-tools, emulator; API 36 x86_64 system image and an AVD (the reference AVD is `medium_phone`).
 - Android NDK (newest installed is used; tested 30.0.16248370).
 - **JDK 21** for Gradle (`/usr/lib/jvm/java-21-openjdk`). Host JDK 27 fails with `Unsupported class file major version 71`.
-- For a real release: `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Without them, release builds are signed with the debug keystore for testing only.
+- For a real release: `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Without them, release builds are signed with the debug keystore for testing only. In GitHub Actions, configure the same values as repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of the keystore file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`; see [README](../README.md#releasing).
 
 ```sh
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
@@ -79,10 +79,17 @@ Record each gate:
 - [ ] **Keystore key persistence**: save an API key, force-stop and relaunch; the key is still present (masked in UI), provider calls work, and no key appears in `sessions/*.json` or `settings.json`. Replace and delete the key; deletion sticks after relaunch.
 - [ ] **Persistence across force-stop**: create Sessions, answers, Plan, Practice conclusion and compaction marker; `adb shell am force-stop com.learnharness.mobile`; relaunch; Session list order and all records are intact, including titles and per-Session model override.
 - [ ] **Background return resync**: background the app while a Turn streams and return after settlement; the transcript matches the persisted snapshot (no duplicate or stale streaming slot).
-- [ ] **Release APK install check (device/arm64)**: install the arm64 release APK on an arm64 device or arm64 emulator; it launches, declares only required permissions, and the app identity/version match `0.1.0` (versionCode 1). Release signing key configuration is verified separately by the maintainer.
+- [ ] **Release APK install check (device/arm64)**: install the arm64 release APK on an arm64 device or arm64 emulator; it launches, declares only required permissions, and the app identity/version match the release being tested (local default `0.1.0` / versionCode 1; GitHub Release builds use the tag's `versionName` and semver-derived `versionCode`). Release signing key configuration is verified separately by the maintainer.
 
 ## 3. Sign-off
 
 - All automated checks pass after the final edit.
 - Emulator gates above are checked with the emulator/AVD version and date recorded in the release notes.
 - Manual-only caveats and any skipped gate are listed explicitly in the release notes; a skipped emulator gate is not reported as verified.
+
+## 4. GitHub Release
+
+- [ ] **Automated release run**: push a `vX.Y.Z` tag (or run **Release Android** via `workflow_dispatch`) and wait for `.github/workflows/release.yml` to succeed.
+- [ ] **Signing**: confirm all four `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` secrets are configured for production releases; without them the workflow publishes a debug-signed prerelease.
+- [ ] **Release assets**: verify the GitHub Release contains the arm64-v8a APK, arm64-v8a AAB, and `SHA256SUMS.txt`, and that the release is not marked prerelease for a production release.
+- [ ] **Tag accuracy**: verify the release tag points to the intended commit and the release notes match the tested version.

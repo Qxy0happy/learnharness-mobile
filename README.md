@@ -57,7 +57,7 @@ wails3 task common:update:build-assets
 
 Notes:
 
-- **ABIs**: `build/android/app/build.gradle` sets release `abiFilters` to `arm64-v8a` and debug `abiFilters` to `arm64-v8a` + `x86_64`. Debug builds compile the Go library for both arm64 and x86_64; release builds compile arm64 only. `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` supply a release signing key; without them, release builds are signed with the debug keystore for testing only.
+- **ABIs**: `build/android/app/build.gradle` sets release `abiFilters` to `arm64-v8a` and debug `abiFilters` to `arm64-v8a` + `x86_64`. Debug builds compile the Go library for both arm64 and x86_64; release builds compile arm64 only. `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` supply a release signing key; without them, release builds are signed with the debug keystore for testing only. `ANDROID_VERSION_NAME` and `ANDROID_VERSION_CODE` override the version for automated release builds (see [Releasing](#releasing)).
 - **GOAMD64**: `build/android/Taskfile.yml` pins `GOAMD64=v1` for x86_64 builds. A host Go config with `GOAMD64=v4` produced an Android library that crashed immediately on emulators without AVX-512.
 - **Manifest**: the manifest keeps only the required permissions — INTERNET, ACCESS_NETWORK_STATE, POST_NOTIFICATIONS, FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC — with `allowBackup=false` and `foregroundServiceType="dataSync"`. `ACCESS_NETWORK_STATE` is required by Wails' Android host (`ConnectivityManager.getActiveNetwork()` on page finish); removing it crashes the app. Unused biometric permissions merged from the Wails template dependency are removed explicitly (AndroidX still contributes its internal self-signature `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
 - **Notification Stop action**: the **Stop** action is a small customization in `build/android/app/src/main/java/com/wails/app/WailsForegroundService.java` and `WailsBridge.java`; it emits Wails event `android:foregroundService:stop`, which the frontend turns into `StopActiveTurn`. `WailsBridge.startForegroundService` requests `POST_NOTIFICATIONS` on API 33+ when the foreground service starts; if permission is denied the Turn still runs in the foreground and the in-app Stop remains authoritative. Running `wails3 task common:update:build-assets` regenerates those Java sources; re-apply the customization if you run it.
@@ -65,6 +65,16 @@ Notes:
 - **Data clearing**: `wails3 task android:run` uninstalls the previous install first, clearing app data and runtime permissions (`POST_NOTIFICATIONS` must be granted again after reinstall). Verify persistence with force-stop and relaunch rather than reinstalling.
 - **Emulator network**: in the spike environment `api.openai.com` was unreachable directly while `openrouter.ai`, `api.anthropic.com` and `api.deepseek.com` were reachable. Use a reachable provider or configure a custom base URL in Settings; provider TLS/DNS failures are surfaced as errors.
 - **Release gate**: the Android emulator smoke checklist lives in [docs/release-checklist.md](docs/release-checklist.md).
+
+## Releasing
+
+The [Release Android workflow](.github/workflows/release.yml) builds the arm64-v8a release APK and AAB, runs the Go and frontend checks, verifies the packaged artifacts, and publishes a GitHub Release.
+
+- **Trigger**: push a `vX.Y.Z` tag, or run **Release Android** from the Actions tab with `workflow_dispatch` (provide the tag as `version`; `dry_run` builds without publishing). Tag pushes require the workflow file to exist on `main` or on the tagged commit.
+- **Version**: the workflow sets `versionName` from the tag and a deterministic `versionCode` (`major * 1000000 + minor * 1000 + patch`, so `v0.1.0` is `1000`). Local builds without `ANDROID_VERSION_NAME`/`ANDROID_VERSION_CODE` keep the defaults in `build.gradle` (`0.1.0` / `1`).
+- **Release signing**: configure repository secrets `ANDROID_KEYSTORE_BASE64` (base64 of the keystore file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. If none are configured, the workflow still builds and publishes a **debug-signed prerelease** for sideload testing only; Google Play rejects debug-signed bundles. If only some of the four secrets are configured, the workflow fails rather than silently falling back.
+- **Artifacts**: `LearnHarness-<version>-arm64-v8a.apk`, `LearnHarness-<version>-arm64-v8a.aab`, and `SHA256SUMS.txt`, attached to the GitHub Release and uploaded as workflow artifacts. The workflow verifies arm64-v8a-only libraries, manifest permissions/`allowBackup=false`, version metadata, and APK/AAB signatures before publishing.
+- **Manual gate**: the emulator smoke checklist in [docs/release-checklist.md](docs/release-checklist.md) is still a human gate and is not run by CI.
 
 ## Documentation
 

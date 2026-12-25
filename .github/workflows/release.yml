@@ -1,0 +1,367 @@
+name: Release Android
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag to build and publish (for example v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark the GitHub Release as a prerelease"
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: "Build and verify artifacts without publishing a GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  ANDROID_API_LEVEL: "36"
+  ANDROID_BUILD_TOOLS: "36.0.0"
+  ANDROID_NDK_VERSION: "30.0.16248370"
+  WAILS3_VERSION: "3.2.0"
+
+jobs:
+  release:
+    name: Build and publish Android release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            TAG="$INPUT_VERSION"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Release version must be vMAJOR.MINOR.PATCH (got '$TAG')."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          major=$((10#${BASH_REMATCH[1]}))
+          minor=$((10#${BASH_REMATCH[2]}))
+          patch=$((10#${BASH_REMATCH[3]}))
+          VERSION_CODE=$((major * 1000000 + minor * 1000 + patch))
+          if (( VERSION_CODE < 1 || VERSION_CODE > 2100000000 )); then
+            echo "::error::Derived versionCode $VERSION_CODE is outside the Android limit."
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "version_code=$VERSION_CODE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release $TAG: versionName=$VERSION versionCode=$VERSION_CODE"
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK and NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;30.0.16248370"
+
+      - name: Configure Android environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_ROOT="$SDK_ROOT/ndk/${ANDROID_NDK_VERSION}"
+          test -d "$SDK_ROOT/platforms/android-${ANDROID_API_LEVEL}"
+          test -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
+          test -x "$SDK_ROOT/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
+          test -d "$NDK_ROOT"
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "ANDROID_NDK_HOME=$NDK_ROOT"
+          } >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT"
+          echo "ANDROID_NDK_HOME=$NDK_ROOT"
+
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('build/android/gradle/wrapper/gradle-wrapper.properties', 'build/android/**/*.gradle') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Install Wails CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go install "github.com/wailsapp/wails/v3/cmd/wails3@v${WAILS3_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/wails3" version
+
+      - name: Run Go tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test ./...
+          go vet ./...
+
+      - name: Verify generated bindings are current
+        shell: bash
+        run: |
+          set -euo pipefail
+          wails3 generate bindings -f '-tags android' -clean=true -ts -i
+          if [ -n "$(git status --porcelain -- frontend/bindings)" ]; then
+            git status --short -- frontend/bindings
+            echo "::error::frontend/bindings is out of date. Regenerate it locally and commit the result."
+            exit 1
+          fi
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run frontend checks
+        working-directory: frontend
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Configure release signing
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          has_base64=false
+          has_store_password=false
+          has_alias=false
+          has_key_password=false
+          [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && has_base64=true
+          [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && has_store_password=true
+          [ -n "${ANDROID_KEY_ALIAS:-}" ] && has_alias=true
+          [ -n "${ANDROID_KEY_PASSWORD:-}" ] && has_key_password=true
+
+          if [ "$has_base64" = false ] && [ "$has_store_password" = false ] && [ "$has_alias" = false ] && [ "$has_key_password" = false ]; then
+            echo "::warning title=Release signing not configured::Publishing a debug-signed prerelease. Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD repository secrets for a production-signed release."
+            echo "use_release_signing=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$has_base64" = false ] || [ "$has_store_password" = false ] || [ "$has_alias" = false ] || [ "$has_key_password" = false ]; then
+            echo "::error::Incomplete release signing configuration. Set all four repository secrets or none of them."
+            exit 1
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$RUNNER_TEMP/release.keystore"
+          chmod 600 "$RUNNER_TEMP/release.keystore"
+          keytool -list \
+            -keystore "$RUNNER_TEMP/release.keystore" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "use_release_signing=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK and AAB
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          wails3 task android:package
+          cp bin/learnharness-mobile.apk "bin/LearnHarness-${VERSION}-arm64-v8a.apk"
+          wails3 task android:bundle
+          cp bin/learnharness-mobile.aab "bin/LearnHarness-${VERSION}-arm64-v8a.aab"
+
+      - name: Verify release artifacts
+        id: verify
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK="bin/LearnHarness-${VERSION}-arm64-v8a.apk"
+          AAB="bin/LearnHarness-${VERSION}-arm64-v8a.aab"
+          test -s "$APK"
+          test -s "$AAB"
+
+          APK_LIBS=$(unzip -l "$APK" | awk '$4 ~ /^lib\// {print $4}')
+          echo "$APK_LIBS"
+          grep -qx 'lib/arm64-v8a/libwails.so' <<< "$APK_LIBS"
+          if grep -qE '^lib/(x86|x86_64|armeabi|armeabi-v7a|mips)/' <<< "$APK_LIBS"; then
+            echo "::error::Release APK contains unexpected ABIs."
+            exit 1
+          fi
+
+          AAB_LIBS=$(unzip -l "$AAB" | awk '$4 ~ /^base\/lib\// {print $4}')
+          echo "$AAB_LIBS"
+          grep -qx 'base/lib/arm64-v8a/libwails.so' <<< "$AAB_LIBS"
+          if grep -qE '^base/lib/(x86|x86_64|armeabi|armeabi-v7a|mips)/' <<< "$AAB_LIBS"; then
+            echo "::error::Release AAB contains unexpected ABIs."
+            exit 1
+          fi
+
+          AAPT2="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/aapt2"
+          BADGING=$("$AAPT2" dump badging "$APK")
+          grep -Fq "package: name='com.learnharness.mobile' versionCode='${VERSION_CODE}' versionName='${VERSION}'" <<< "$BADGING"
+          grep -Fq "minSdkVersion:'26'" <<< "$BADGING"
+          grep -Fq "targetSdkVersion:'36'" <<< "$BADGING"
+
+          PERMISSIONS=$("$AAPT2" dump permissions "$APK")
+          for permission in INTERNET ACCESS_NETWORK_STATE POST_NOTIFICATIONS FOREGROUND_SERVICE FOREGROUND_SERVICE_DATA_SYNC; do
+            if ! grep -Fq "uses-permission: name='android.permission.${permission}'" <<< "$PERMISSIONS"; then
+              echo "::error::Release APK is missing required permission ${permission}."
+              exit 1
+            fi
+          done
+          if grep -Eq "uses-permission: name='android.permission.(USE_BIOMETRIC|USE_FINGERPRINT)'" <<< "$PERMISSIONS"; then
+            echo "::error::Release APK contains an unexpected biometric permission."
+            exit 1
+          fi
+
+          MANIFEST=$("$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml)
+          grep -Fq 'android:allowBackup(0x01010280)=false' <<< "$MANIFEST"
+          grep -Eq 'foregroundServiceType\([^)]*\)=0x00000001' <<< "$MANIFEST"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK" > apksigner.txt
+          CERT_SHA256=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' apksigner.txt | head -n1)
+          test -n "$CERT_SHA256"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+          jarsigner -verify "$AAB" > jarsigner.txt
+
+          (cd bin && sha256sum "LearnHarness-${VERSION}-arm64-v8a.apk" "LearnHarness-${VERSION}-arm64-v8a.aab" > SHA256SUMS.txt)
+          cat bin/SHA256SUMS.txt
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: learnharness-android-${{ steps.version.outputs.tag }}
+          path: |
+            bin/LearnHarness-*-arm64-v8a.apk
+            bin/LearnHarness-*-arm64-v8a.aab
+            bin/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.dry_run != true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          RELEASE_SIGNED: ${{ steps.signing.outputs.use_release_signing }}
+          CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_SIGNED" = "true" ] && [ "$INPUT_PRERELEASE" != "true" ]; then
+            PRERELEASE=false
+          else
+            PRERELEASE=true
+          fi
+
+          if [ "$RELEASE_SIGNED" = "true" ]; then
+            SIGNING_NOTE="Signed with the release keystore configured in this repository's GitHub Actions secrets."
+          else
+            SIGNING_NOTE="**Debug-signed testing build.** No release signing secrets are configured in this repository, so this APK/AAB is signed with the Android debug keystore. Sideloading works, but Google Play rejects debug-signed bundles. Configure the four \`ANDROID_KEYSTORE_*\` secrets documented in README.md and run the Release workflow again for a production-signed release."
+          fi
+
+          cat > release-notes.md <<EOF
+          # LearnHarness for Android ${TAG}
+
+          Built from commit [\`${GITHUB_SHA}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) by [GitHub Actions](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}).
+
+          ## Assets
+
+          - \`LearnHarness-${VERSION}-arm64-v8a.apk\` — release APK for arm64 Android devices (minSdk 26, targetSdk 36).
+          - \`LearnHarness-${VERSION}-arm64-v8a.aab\` — Android App Bundle for Play Console upload.
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for both artifacts.
+
+          \`versionName=${VERSION}\`, \`versionCode=${VERSION_CODE}\` (set from the release tag by the workflow).
+
+          APK signer certificate SHA-256: \`${CERT_SHA256}\`.
+
+          ## Signing
+
+          ${SIGNING_NOTE}
+
+          ## Verification
+
+          - Go tests and \`go vet\`
+          - Generated Wails bindings freshness check
+          - Frontend typecheck, production build, and Vitest browser tests (Chromium)
+          - Release build ABI, manifest/permission, and signature verification
+
+          The manual Android emulator smoke gate is tracked in [\`docs/release-checklist.md\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/main/docs/release-checklist.md) and is not run by this workflow.
+          EOF
+
+          APK="bin/LearnHarness-${VERSION}-arm64-v8a.apk"
+          AAB="bin/LearnHarness-${VERSION}-arm64-v8a.aab"
+          ASSETS=("$APK" "$AAB" "bin/SHA256SUMS.txt")
+          release_args=(--title "LearnHarness for Android ${TAG}" --notes-file release-notes.md "--prerelease=${PRERELEASE}")
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" "${release_args[@]}"
+          else
+            if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+              gh release create "$TAG" "${ASSETS[@]}" "${release_args[@]}" --verify-tag
+            else
+              gh release create "$TAG" "${ASSETS[@]}" "${release_args[@]}" --target "$GITHUB_SHA"
+            fi
+          fi
+          echo "Published GitHub Release ${TAG} (prerelease=${PRERELEASE})."
