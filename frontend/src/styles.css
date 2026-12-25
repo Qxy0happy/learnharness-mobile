@@ -1,5 +1,24 @@
 @import "tailwindcss";
 
+@theme {
+  --color-background: #141414;
+  --color-surface: #1c1c1c;
+  --color-elevated: #2a2a2a;
+  --color-foreground: #e6e6e6;
+  --color-muted: #8d8d8d;
+  --color-border: #434343;
+  --color-error: #ef4444;
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-link: #7dd3fc;
+  --color-strong: #f2f2f2;
+  --color-code: #111214;
+  --color-table-wrapper: #15171b;
+
+  --font-sans: "Source Sans 3", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root {
   color-scheme: dark;
 }
@@ -10,23 +29,52 @@ body,
   min-height: 100%;
 }
 
+html {
+  background: var(--color-background);
+}
+
 body {
   margin: 0;
-  background: #090b10;
-  color: #e7e9ee;
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.5;
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior-y: none;
+  overflow-x: clip;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
 }
 
 button {
   touch-action: manipulation;
 }
 
-code,
-pre,
-.selectable {
-  -webkit-user-select: text;
-  user-select: text;
+.app-shell {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  overflow-x: clip;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgb(0 0 0 / 0.6);
+}
+
+/* Touch-friendly focus ring for every interactive control. */
+.session-focus:focus-visible {
+  outline: 2px solid var(--color-muted);
+  outline-offset: 2px;
 }

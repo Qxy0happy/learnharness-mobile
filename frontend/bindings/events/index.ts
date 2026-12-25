@@ -9,12 +9,7 @@ import type {} from "../github.com/wailsapp/wails/v3/internal/eventdata.js";
 import "../github.com/wailsapp/wails/v3/internal/eventcreate.js";
 
 /**
- * Name of the custom event "spike:done".
+ * Name of the custom event "session:event".
  */
-export const SpikeDone = "spike:done";
-
-/**
- * Name of the custom event "spike:token".
- */
-export const SpikeToken = "spike:token";
+export const SessionEvent = "session:event";
 

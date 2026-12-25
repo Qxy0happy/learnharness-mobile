@@ -7,7 +7,7 @@ An agent harness for learning: adaptive teaching, practice, and a persistent kno
 ### Sessions and turns
 
 **Session**:
-A durable conversation between the learner and LearnHarness, either a **Teaching Session** or a **Practice Session**.
+A durable conversation between the learner and LearnHarness, either a **Teaching Session** or a **Practice Session**, persisted as an app-private JSON record.
 _Avoid_: chat (when the durable record is meant), thread
 
 **Teaching Session**:
@@ -19,7 +19,7 @@ A **Session** that poses varied problems from selected material or the **Knowled
 _Avoid_: exercise session, problem set
 
 **Turn**:
-One execution of an agent from a learner input, or resumed work, until the agent settles; a turn may make several model calls and run tools.
+One execution of an agent from a learner input, or resumed work, until the agent settles; a turn may make several model calls and run tools. At most one Turn is active app-wide, and an interrupted Turn is settled as retryable on the next launch.
 _Avoid_: message, request, round
 
 ### Roles and phases
@@ -67,7 +67,7 @@ The learner's own reasoning attached to an answer or a piece of teaching prose.
 _Avoid_: note, scratchpad
 
 **Attachment**:
-A local file or ZIP archive the learner brings into a **Session** for the agent to read.
+A local file or ZIP archive the learner brings into a **Session** for the agent to read; imported into app-private storage and exposed to the agent through read-only file tools over the Session's referenced files.
 _Avoid_: upload, path
 
 ### Context and memory

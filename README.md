@@ -6,44 +6,72 @@ The desktop Electron/Next.js app is developed separately and is not modified by 
 
 ## Status
 
-The Wails v3.2.0 feasibility spike passed on an Android API 36 x86_64 emulator. This repository currently holds the verified spike shell — JS↔Go bindings, token streaming with cancellation, a foreground service with a notification **Stop** action, SAF ZIP/text/PDF import, JSON persistence, a keyless HTTPS provider probe, and a Keystore probe. No learning features are implemented yet.
+LearnHarness for Android v1 is implemented as a standalone, local-first Android application:
 
-See [docs/spike-report.md](docs/spike-report.md) for the verification record and build findings.
+- **Sessions**: Teaching Sessions (Prober → Plan → Teacher) and Practice Sessions (Practitioner), with Session list create/open/rename/delete, per-Session model override, one active Turn app-wide, and interrupted-Turn recovery.
+- **Questions and Practice**: graded `quiz`/`probe` Questions with deterministic shuffled options, “I don't know”, Confidence and Why reveal; free-text `explain`/`recall` with the reference answer hidden until submission; ungraded `ask_user_question`; Thinking and Reading Thinking; inline Plan card; Practice problem, Thinking, Conclude, reference-solution reveal and Next.
+- **Providers and settings**: OpenAI-compatible Chat Completions and Anthropic Messages with streamed text and streamed tool calls, optional custom base URLs, model-list fetch or manual model IDs, and a single default model. API keys are stored only in Android Keystore-backed secure storage and shown masked; Sessions and non-secret settings are app-private JSON.
+- **Attachments**: Android document picker (SAF), plain files and ZIP archives with streaming-safe size limits and path-traversal/symlink/encrypted/nested-archive rejection, text/Markdown/PDF extraction, and read-only `read`/`ls`/`find`/`grep` tools scoped to the current Session's referenced attachments.
+- **Compaction**: long Sessions replace older model context with a persisted summary marker while keeping the full record.
+- **Foreground service**: runs only while a Turn is active, survives backgrounding and screen lock, and exposes a notification **Stop** action that cancels the active Turn. Interrupted Turns are settled as retryable on the next launch, never auto-resumed.
+- **Privacy**: no account, no cloud sync, `allowBackup=false`; learning data stays in app-private storage and API keys stay in Keystore-backed storage.
+
+Out of scope for v1: Knowledge Graph, plugins, background jobs, dictation, subscription sign-in, CLI agents, session search, side chats, export, theme editing, prompt editing, and Strong/Cheap/Vision model slots.
 
 ## Stack
 
 - **App host**: Wails v3.2.0 (Go 1.26+, Android WebView, in-process asset serving, bindings + events)
-- **Backend**: Go
-- **Frontend**: React 19 + Vite + Tailwind CSS 4 (phone portrait first)
+- **Backend**: Go, with a single Wails-bound application service (`internal/app.Service`) and a `platform.Platform` port for Android Keystore, SAF picker, foreground service and storage root
+- **Frontend**: React 19 + Vite + Tailwind CSS 4, Streamdown/KaTeX for Markdown and math, phone portrait first
+- **Android**: minSdk 26, compileSdk/targetSdk 36, application ID `com.learnharness.mobile`; release builds are arm64-v8a only, debug builds support arm64-v8a + x86_64
+
+See [docs/adr/0001-wails3-go-android-app.md](docs/adr/0001-wails3-go-android-app.md) and [docs/adr/0002-mobile-runtime-storage-and-events.md](docs/adr/0002-mobile-runtime-storage-and-events.md) for the architectural decisions.
 
 ## Development
 
-Prerequisites: Wails CLI v3.2.0, Go 1.26+ (tested 1.26.0 and 1.27.5), Node.js/npm, Android SDK platform 36, an Android NDK, and JDK 21 for Gradle.
+Prerequisites: Wails CLI v3.2.0, Go 1.26+ (tested with 1.26.0 and 1.27.5), Node.js/npm, Android SDK platform 36 and build-tools 36.0.0, platform-tools, an Android emulator system image, an Android NDK (the newest installed NDK is used; tested with 30.0.16248370), and **JDK 21** for Gradle.
 
-The Gradle 9.2.1 wrapper used by the Android template does not run on JDK 27 (`Unsupported class file major version 71`). Point `JAVA_HOME` at JDK 21 before building:
+The Gradle 9.2.1 wrapper used by the Android template does not run on JDK 27 (`Unsupported class file major version 71`). Point `JAVA_HOME` at JDK 21 before any Android build:
 
 ```sh
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 export PATH="$JAVA_HOME/bin:$PATH"
-wails3 doctor
-wails3 task android:run           # build, install, launch on an emulator
+
+# Host backend and frontend checks
+go test ./...
+(cd frontend && npm run typecheck && npm run build && npm test)
+
+# Android debug
+wails3 task android:run            # build, install and launch on an x86_64 emulator
 wails3 task android:run:device    # same on a connected arm64 device
-wails3 task android:package       # release APK (arm64 by default)
-wails3 task common:update:build-assets  # after editing build/config.yml
+wails3 task android:build         # debug frontend + Go shared library for the host ABI
+wails3 task android:assemble:apk  # debug APK -> bin/learnharness-mobile.apk
+
+# Android release (arm64-v8a only)
+wails3 task android:package       # release APK -> bin/learnharness-mobile.apk
+wails3 task android:bundle        # release AAB -> bin/learnharness-mobile.aab
+
+# After editing build/config.yml (regenerates template assets; re-apply the Java Stop customization)
+wails3 task common:update:build-assets
 ```
 
 Notes:
 
-- `build/android/Taskfile.yml` pins `GOAMD64=v1` for x86_64 builds. A host Go config with `GOAMD64=v4` produced an Android library that crashed immediately on emulators without AVX-512.
-- `android.permission.ACCESS_NETWORK_STATE` stays in the manifest: Wails' Android host calls `ConnectivityManager.getActiveNetwork()` when a page finishes, and removing it crashes the app.
-- The notification **Stop** action is a small customization in `build/android/app/src/main/java/com/wails/app/WailsForegroundService.java` and `WailsBridge.java`; it emits Wails event `android:foregroundService:stop`, which the frontend turns into a `StopStream` call. Running `wails3 task common:update:build-assets` regenerates those Java sources; re-apply the customization if you run it.
-- `wails3 task android:run` uninstalls the previous install first, clearing app data and runtime permissions (`POST_NOTIFICATIONS` must be granted again after reinstall).
+- **ABIs**: `build/android/app/build.gradle` sets release `abiFilters` to `arm64-v8a` and debug `abiFilters` to `arm64-v8a` + `x86_64`. Debug builds compile the Go library for both arm64 and x86_64; release builds compile arm64 only. `ANDROID_KEYSTORE_FILE`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` supply a release signing key; without them, release builds are signed with the debug keystore for testing only.
+- **GOAMD64**: `build/android/Taskfile.yml` pins `GOAMD64=v1` for x86_64 builds. A host Go config with `GOAMD64=v4` produced an Android library that crashed immediately on emulators without AVX-512.
+- **Manifest**: the manifest keeps only the required permissions — INTERNET, ACCESS_NETWORK_STATE, POST_NOTIFICATIONS, FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC — with `allowBackup=false` and `foregroundServiceType="dataSync"`. `ACCESS_NETWORK_STATE` is required by Wails' Android host (`ConnectivityManager.getActiveNetwork()` on page finish); removing it crashes the app. Unused biometric permissions merged from the Wails template dependency are removed explicitly (AndroidX still contributes its internal self-signature `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`).
+- **Notification Stop action**: the **Stop** action is a small customization in `build/android/app/src/main/java/com/wails/app/WailsForegroundService.java` and `WailsBridge.java`; it emits Wails event `android:foregroundService:stop`, which the frontend turns into `StopActiveTurn`. `WailsBridge.startForegroundService` requests `POST_NOTIFICATIONS` on API 33+ when the foreground service starts; if permission is denied the Turn still runs in the foreground and the in-app Stop remains authoritative. Running `wails3 task common:update:build-assets` regenerates those Java sources; re-apply the customization if you run it.
+- **Bindings**: `frontend/bindings/` is generated from the Go service. To check after changing Go service methods, run `wails3 generate bindings -f '-tags android' -clean=true -ts -i` and keep the regenerated files (use `-d` to write to a temporary directory for a read-only comparison).
+- **Data clearing**: `wails3 task android:run` uninstalls the previous install first, clearing app data and runtime permissions (`POST_NOTIFICATIONS` must be granted again after reinstall). Verify persistence with force-stop and relaunch rather than reinstalling.
+- **Emulator network**: in the spike environment `api.openai.com` was unreachable directly while `openrouter.ai`, `api.anthropic.com` and `api.deepseek.com` were reachable. Use a reachable provider or configure a custom base URL in Settings; provider TLS/DNS failures are surfaced as errors.
+- **Release gate**: the Android emulator smoke checklist lives in [docs/release-checklist.md](docs/release-checklist.md).
 
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md) — domain language
 - [docs/adr](docs/adr) — architecture decisions
-- [docs/spike-report.md](docs/spike-report.md) — spike results and environment findings
+- [docs/release-checklist.md](docs/release-checklist.md) — manual Android release smoke gate
+- [docs/spike-report.md](docs/spike-report.md) — historical Wails v3 feasibility spike results and environment findings
 
 ## License
 

@@ -36,25 +36,40 @@ tasks:
     prompt: This will check and install Android development dependencies. Continue?
 
   build:
-    summary: Creates a debug build of the application for Android
+    summary: Creates a debug build of the application for Android (arm64-v8a + x86_64)
     deps:
       - task: common:go:mod:tidy
       - task: generate:android:overlay
       - task: common:build:frontend
         vars:
-          BUILD_FLAGS:
-            ref: .BUILD_FLAGS
-          PRODUCTION:
-            ref: .PRODUCTION
+          BUILD_FLAGS: '-tags android,debug -buildvcs=false -gcflags=all="-l"'
+          PRODUCTION: "false"
     cmds:
       - echo "Building Android app {{.APP_NAME}}..."
       - task: compile:go:shared
         vars:
-          ARCH: "{{.ARCH | default .HOST_ARCH}}"
-    vars:
-      BUILD_FLAGS: '{{if eq .PRODUCTION "true"}}-tags production,android -trimpath -buildvcs=false -ldflags="-w -s"{{else}}-tags android,debug -buildvcs=false -gcflags=all="-l"{{end}}'
-    env:
-      PRODUCTION: '{{.PRODUCTION | default "false"}}'
+          ARCH: arm64
+          PRODUCTION: "false"
+      - task: compile:go:shared
+        vars:
+          ARCH: amd64
+          PRODUCTION: "false"
+
+  build:release:
+    summary: Creates a production arm64-v8a build of the application for Android
+    deps:
+      - task: common:go:mod:tidy
+      - task: generate:android:overlay
+      - task: common:build:frontend
+        vars:
+          BUILD_FLAGS: '-tags production,android -trimpath -buildvcs=false -ldflags="-w -s"'
+          PRODUCTION: "true"
+    cmds:
+      - echo "Building Android app {{.APP_NAME}}..."
+      - task: compile:go:shared
+        vars:
+          ARCH: arm64
+          PRODUCTION: "true"
 
   compile:go:shared:
     summary: Compile Go code to shared library (.so)
@@ -114,68 +129,23 @@ tasks:
     vars:
       BUILD_FLAGS: '{{if eq .PRODUCTION "true"}}-tags production,android -trimpath -buildvcs=false -ldflags="-w -s"{{else}}-tags android,debug -buildvcs=false -gcflags=all="-l"{{end}}'
 
-  compile:go:all-archs:
-    summary: Compile Go code for all Android architectures (fat APK)
-    cmds:
-      - task: compile:go:shared
-        vars:
-          ARCH: arm64
-      - task: compile:go:shared
-        vars:
-          ARCH: amd64
-
   package:
-    summary: Packages a production build of the application into a signed release APK
+    summary: Packages a production arm64-v8a release APK
     desc: |
-      Builds for arm64 by default (covers 99%+ of real devices). Set ARCH=amd64
-      for emulator-only APKs, or use package:fat for a universal APK.
+      Builds the arm64-v8a release APK for physical Android devices. Use
+      `wails3 task android:run` for the x86_64 debug build on an emulator.
     deps:
-      - task: build
-        vars:
-          PRODUCTION: "true"
-          ARCH: '{{.ARCH | default "arm64"}}'
+      - task: build:release
     cmds:
-      - task: assemble:apk:release
-
-  package:fat:
-    summary: Packages a production build for all architectures (fat APK)
-    deps:
-      - task: build
-        vars:
-          PRODUCTION: "true"
-          ARCH: arm64
-    cmds:
-      - task: compile:go:shared
-        vars:
-          ARCH: amd64
-          PRODUCTION: "true"
       - task: assemble:apk:release
 
   bundle:
-    summary: Packages a production AAB (Android App Bundle) for Play Store submission
+    summary: Packages a production arm64-v8a release AAB for Play Store submission
     desc: |
-      Builds for arm64 by default. Set ARCH=amd64 for emulator builds, or use
-      bundle:fat for a universal AAB.
+      Builds the arm64-v8a release AAB for physical Android devices.
     deps:
-      - task: build
-        vars:
-          PRODUCTION: "true"
-          ARCH: '{{.ARCH | default "arm64"}}'
+      - task: build:release
     cmds:
-      - task: assemble:aab:release
-
-  bundle:fat:
-    summary: Packages a production AAB for all architectures
-    deps:
-      - task: build
-        vars:
-          PRODUCTION: "true"
-          ARCH: arm64
-    cmds:
-      - task: compile:go:shared
-        vars:
-          ARCH: amd64
-          PRODUCTION: "true"
       - task: assemble:aab:release
 
   assemble:apk:
@@ -268,12 +238,9 @@ tasks:
     generates:
       - frontend/bindings/**/*
     cmds:
-      # Bindings are generated from the Go AST; CGO is disabled so the NDK
-      # is not required for this step
-      - wails3 generate bindings -f '-tags android' -clean=true
-    env:
-      GOOS: android
-      CGO_ENABLED: 0
+      # Bindings are generated from the Go AST on the host; passing the android
+      # tag selects the Android platform adapter without needing a device/NDK.
+      - wails3 generate bindings -f '-tags android' -clean=true -ts -i
 
   ensure-emulator:
     internal: true
@@ -345,16 +312,9 @@ tasks:
         msg: "emulator not found. Install the Android SDK emulator package (or set ANDROID_HOME)"
 
   deploy-emulator:
-    summary: Deploy the packaged release APK to the Android Emulator
-    deps:
-      - task: package
-        vars:
-          ARCH: "{{.ARCH | default .HOST_ARCH}}"
+    summary: Build, install and launch the debug APK in the Android Emulator
     cmds:
-      - task: ensure-emulator
-      - '"{{.ADB}}" uninstall {{.APP_ID}} 2>/dev/null || true'
-      - '"{{.ADB}}" install "{{.BIN_DIR}}/{{.APP_NAME}}.apk"'
-      - '"{{.ADB}}" shell am start -n {{.APP_ID}}/com.wails.app.MainActivity'
+      - task: run
 
   run:
     summary: Build, install and launch a debug build in the Android Emulator
@@ -376,8 +336,6 @@ tasks:
     summary: Build, install and launch a debug build on a connected physical Android device
     deps:
       - task: build
-        vars:
-          ARCH: arm64
     cmds:
       - task: assemble:apk
       - |

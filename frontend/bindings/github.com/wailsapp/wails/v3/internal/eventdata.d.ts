@@ -7,13 +7,12 @@ import type { Events } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import type * as main$0 from "../../../../Qxy0happy/learnharness-mobile/models.js";
+import type * as domain$0 from "../../../../Qxy0happy/learnharness-mobile/internal/domain/models.js";
 
 declare module "@wailsio/runtime" {
     namespace Events {
         interface CustomEvents {
-            "spike:done": main$0.SpikeDone;
-            "spike:token": main$0.SpikeToken;
+            "session:event": domain$0.SessionEvent;
         }
     }
 }

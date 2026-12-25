@@ -16,11 +16,6 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
-
-        // Configure supported ABIs
-        ndk {
-            abiFilters 'arm64-v8a', 'x86_64'
-        }
     }
 
     def keystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
@@ -45,9 +40,17 @@ android {
             minifyEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig = hasKeystore ? signingConfigs.release : signingConfigs.debug
+            // Release ships arm64-v8a only. x86_64 is for emulator debug builds.
+            ndk {
+                abiFilters 'arm64-v8a'
+            }
         }
         debug {
             debuggable = true
+            // Debug builds support arm64 devices and x86_64 emulators.
+            ndk {
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
         }
     }
 
