@@ -37,7 +37,7 @@ env:
 jobs:
   release:
     name: Build and publish Android release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out repository
@@ -136,12 +136,13 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           "$(go env GOPATH)/bin/wails3" version
 
-      - name: Run Go tests
+      - name: Install Linux Go build dependencies
         shell: bash
         run: |
           set -euo pipefail
-          go test ./...
-          go vet ./...
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev
 
       - name: Verify generated bindings are current
         shell: bash
@@ -158,16 +159,28 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Install Playwright Chromium
-        working-directory: frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Run frontend checks
+      - name: Build frontend and run typecheck
         working-directory: frontend
         run: |
           npm run typecheck
           npm run build
-          npm test
+
+      - name: Run Go tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go list ./... | grep -v '/frontend/node_modules/' > "$RUNNER_TEMP/go-packages.txt"
+          mapfile -t go_packages < "$RUNNER_TEMP/go-packages.txt"
+          go test "${go_packages[@]}"
+          go vet "${go_packages[@]}"
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run frontend browser tests
+        working-directory: frontend
+        run: npm test
 
       - name: Configure release signing
         id: signing
